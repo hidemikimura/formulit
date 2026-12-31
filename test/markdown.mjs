@@ -370,6 +370,8 @@ const imeCommit = async (text) => {
     await cdp.detach();
   } else {
     await page.evaluate((t) => {
+      ed.editable.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      ed.editable.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: t, isComposing: true, bubbles: true }));
       const r = ed.getRange();
       let node = r.startContainer;
       if (node.nodeType !== 3) {
@@ -455,6 +457,94 @@ await test('``` の後ろに文字がある・文中の ``` では Enter で普�
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Enter');
   eq(await val(), 'z\n\n\\`\\`\\`\n\nx\n');
+});
+
+console.log('コードの外へ出る');
+await test('インラインコードを閉じた直後の日本語入力は、続けて確定してもコードの外に入る', async () => {
+  await atNewParagraph();
+  await page.keyboard.type('`ab`');
+  await imeCommit('あい');
+  await imeCommit('うえ');
+  eq(await val(), 'z\n\n`ab`あいうえ\n');
+  await atNewParagraph();
+  await imeCommit('`あ`');
+  await imeCommit('あ');
+  eq(await val(), 'z\n\n`あ`あ\n');
+});
+
+await test('インラインコードの末尾で → を押すとコードの外に出る（文字は飛ばさず、原文も変えない）', async () => {
+  await setVal('x `ab`\n\n__y__\n');
+  await typeAtEnd('code', '');
+  await page.keyboard.press('ArrowRight');
+  eq(await val(), 'x `ab`\n\n__y__\n');
+  await page.keyboard.type('Z');
+  eq(await val(), 'x `ab`Z\n\n__y__\n');
+  await setVal('x `ab` y\n');
+  await typeAtEnd('code', '');
+  await page.keyboard.press('ArrowRight');
+  await imeCommit('あ');
+  eq(await val(), 'x `ab`あ y\n');
+  // → を押さなければ、これまでどおりコードの中
+  await setVal('x `ab`\n');
+  await typeAtEnd('code', 'Z');
+  eq(await val(), 'x `abZ`\n');
+});
+
+await test('コードブロックの最後の行で ``` + Enter を押すと閉じて、次に空の段落ができる', async () => {
+  for (const fence of ['```', '｀｀｀']) {
+    await setVal('1\n\n2\n\n## 4\n');
+    await typeAtEnd('p', '', 1);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('```');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('c');
+    await page.keyboard.press('Enter');
+    if (fence === '```') await page.keyboard.type(fence); else await imeCommit(fence);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Z');
+    eq(await val(), '1\n\n2\n\n```plaintext\nc\n```\n\nZ\n\n## 4\n');
+  }
+});
+
+await test('コードブロックの途中の行の ``` では閉じない', async () => {
+  await setVal('````\na\nb\n````\n');
+  await caret('code', 1);
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('```');
+  await page.keyboard.press('Enter');
+  eq(await page.evaluate(() => ed.editable.querySelector('code').textContent.trimEnd()), 'a\n```\n\nb');
+});
+
+await test('見出しの先頭で Enter を押すと、上に書式のない空の段落ができる', async () => {
+  await setVal('1\n\n## 4\n');
+  await caret('h2', 0);
+  await page.keyboard.press('Enter');
+  eq(await page.evaluate(() => [...ed.editable.children].map((e) => e.localName).join()), 'p,p,h2');
+  await page.keyboard.type('A');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.type('Z');
+  eq(await val(), '1\n\nZ\n\n## A4\n');
+  // 途中での Enter は、これまでどおり見出しを分ける
+  await setVal('## ab\n');
+  await caret('h2', 1);
+  await page.keyboard.press('Enter');
+  eq(await page.evaluate(() => ed.editable.querySelector('h2').textContent), 'a');
+});
+
+await test('段落内改行の途中の行でも ``` でコードブロックになり、後ろの行は次の段落に残る', async () => {
+  for (const key of ['Enter', ' ']) {
+    await setVal('1\\\n2\\\n3\n');
+    await page.evaluate(() => {
+      const t = [...ed.editable.querySelector('p').childNodes].find((n) => n.nodeType === 3 && n.data.includes('2'));
+      ed.focusEditor();
+      const r = document.createRange(); r.setStart(t, t.length); r.collapse(true); ed.selectRange(r);
+    });
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('```');
+    await page.keyboard.press(key);
+    await page.keyboard.type('c');
+    eq(await val(), '1\\\n2\n\n```plaintext\nc\n```\n\n3\n');
+  }
 });
 
 console.log('リストの入れ子');

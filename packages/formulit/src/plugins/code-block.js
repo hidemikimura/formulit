@@ -3,7 +3,7 @@ import { icons } from '../icons.js';
 
 /**
  * コードブロック：<pre><code class="language-xxx">…</code></pre>
- *  - Enter は改行（ブロックを分けない）。末尾で Enter を 3 回押すとブロックを抜ける
+ *  - Enter は改行（ブロックを分けない）。末尾で Enter を 3 回押すか、最後の行に ``` と書いて Enter でブロックを抜ける
  *  - Tab / Shift+Tab でインデント・インデント解除（複数行にも対応）
  *  - 貼り付けはプレーンテキストとして挿入
  */
@@ -115,6 +115,19 @@ function setTextAndSelect(ed, code, text, start, end = start) {
 
 const textOnly = (code) => code.childElementCount === 0;
 
+/** 最後の行が ``` だけ（日本語入力の ｀｀｀ も可） */
+const CLOSING_FENCE = /(?:^|\n)[`｀]{3}[ \t\u3000]*$/;
+
+/** コードブロックの中身を text にして、すぐ後ろの空の段落へ抜ける */
+function exitCodeBlock(ed, pre, code, text) {
+  code.textContent = text;
+  if (!text) code.append(document.createElement('br'));
+  const p = document.createElement('p');
+  p.append(document.createElement('br'));
+  pre.after(p);
+  ed.setCaretAt(p, 0);
+}
+
 function onEnter(ed) {
   const pre = preAt(ed);
   if (!pre) return false;
@@ -134,11 +147,12 @@ function onEnter(ed) {
     const after = text.slice(e);
     // 末尾で空行が 2 つ続いた状態で Enter → ブロックを抜ける
     if (before.endsWith('\n\n') && (after === '' || after === '\n')) {
-      code.textContent = before.slice(0, -2);
-      const p = document.createElement('p');
-      p.append(document.createElement('br'));
-      pre.after(p);
-      ed.setCaretAt(p, 0);
+      exitCodeBlock(ed, pre, code, before.slice(0, -2));
+      return;
+    }
+    // 最後の行が ``` だけで Enter → ``` を消してブロックを閉じる
+    if (ed.autoformat !== false && CLOSING_FENCE.test(before) && (after === '' || after === '\n')) {
+      exitCodeBlock(ed, pre, code, before.replace(CLOSING_FENCE, ''));
       return;
     }
     text = `${before}\n${after}`;

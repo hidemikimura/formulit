@@ -30,6 +30,69 @@ function atEscape(ed) {
   return null;
 }
 
+/** node・offset から el の末尾までに、文字も画像なども無いか */
+function isAtEnd(el, node, offset) {
+  const rest = document.createRange();
+  rest.selectNodeContents(el);
+  rest.setStart(node, offset);
+  const frag = rest.cloneContents();
+  return !frag.textContent && !frag.querySelector('br,img,[contenteditable=false]');
+}
+
+/**
+ * インラインコードの末尾で → を押したら、文字を飛ばさずにコードの外へ出る（次の入力はコードの外に入る）。
+ * DOM は変えないので、原文の保持には影響しない。
+ */
+function leaveInlineCode(ed) {
+  const r = ed.getRange();
+  if (!r?.collapsed || atEscape(ed)) return false;
+  const el = ed.closestAtSelection('code');
+  if (!el || el.closest('pre') || !isAtEnd(el, r.startContainer, r.startOffset)) return false;
+  const next = el.nextSibling;
+  const after = next?.nodeType === 3 ? next : document.createTextNode('');
+  if (after.isConnected) ed.setCaretAt(after, 0);
+  else ed.setCaretAt(el.parentNode, [...el.parentNode.childNodes].indexOf(el) + 1);
+  escapes.set(ed, { el, after });
+  return true;
+}
+
+/** 見出しの先頭で Enter：見出しを増やさず、上に書式のない空の段落を作る（カーソルは見出しに残る） */
+function insertParagraphBeforeHeading(ed) {
+  const r = ed.getRange();
+  const block = r?.collapsed && closestBlock(r.startContainer, ed.editable);
+  if (!block || !block.matches('h1,h2,h3,h4,h5,h6') || !block.textContent.trim()) return false;
+  const before = document.createRange();
+  before.selectNodeContents(block);
+  before.setEnd(r.startContainer, r.startOffset);
+  const frag = before.cloneContents();
+  if (frag.textContent || frag.querySelector('br,img,[contenteditable=false]')) return false;
+  ed.transact(() => {
+    const p = document.createElement('p');
+    p.append(document.createElement('br'));
+    block.before(p);
+  });
+  return true;
+}
+
+/** カーソルの直後が段落内の改行（<br>）なら、改行より後ろの行を次の段落に分ける */
+function splitFollowingLines(block, node, offset) {
+  const rest = document.createRange();
+  rest.selectNodeContents(block);
+  rest.setStart(node, offset);
+  const frag = rest.cloneContents();
+  const first = [...frag.childNodes].find((n) => n.nodeType !== 3 || n.data);
+  if (first?.nodeName !== 'BR') return;
+  rest.deleteContents();
+  first.remove();
+  const lead = [...frag.childNodes].find((n) => n.nodeType !== 3 || n.data);
+  if (lead?.nodeType === 3) lead.data = lead.data.replace(/^\n/, '');
+  if (!frag.textContent.trim() && !frag.querySelector('br,img,[contenteditable=false]')) return;
+  const next = block.cloneNode(false);
+  next.removeAttribute('id');
+  next.append(frag);
+  block.after(next);
+}
+
 /**
  * カーソルのあるブロックの要素名を変える（execCommand('formatBlock') は空の段落で余計な <p> を残すことがあるため自前で）。
  * 属性と中身はそのまま移す。
@@ -90,6 +153,7 @@ function autoformatBlock(ed, node, offset) {
     const m = before.match(rule.re);
     if (!m) continue;
     ed.transact(() => {
+      if (rule.run === 'code') splitFollowingLines(block, node, offset);
       pre.deleteContents();
       if (!block.textContent && !block.querySelector('br')) block.append(document.createElement('br'));
       ed.setCaretAt(block, 0);
@@ -159,11 +223,15 @@ function autoformatFenceOnEnter(ed) {
   const after = document.createRange();
   after.setStart(r.startContainer, r.startOffset);
   after.setEnd(block, block.childNodes.length);
-  if (after.toString().replace(/[\s\u00a0]/g, '')) return false;
+  // 後ろに文字があれば普通の改行。ただし段落内の改行（<br>）の後ろは別の行なので、次の段落に分ける
+  const following = after.cloneContents();
+  const next = [...following.childNodes].find((n) => n.nodeType !== 3 || n.data);
+  if (next?.nodeName !== 'BR' && following.textContent.replace(/[\s\u00a0]/g, '')) return false;
   const m = foldIme(before.toString()).replace(/\u00a0/g, ' ').trim().match(/^```([\w+#-]*)$/);
   if (!m) return false;
   // ``` を消してコードブロックにするまでを 1 つの履歴にする（1 回の「元に戻す」で ``` の行に戻る）
   ed.transact(() => {
+    splitFollowingLines(block, r.startContainer, r.startOffset);
     block.replaceChildren(document.createElement('br'));
     ed.setCaretAt(block, 0);
     toCodeBlockAtSelection(ed, m[1] || 'plaintext');
@@ -301,8 +369,9 @@ export const typingPlugin = {
     ArrowUp: slashKey((ed) => { const st = slashes.get(ed); if (st.list.length) st.index = (st.index - 1 + st.list.length) % st.list.length; ed.requestUpdate(); }),
     Enter: (ed) => {
       if (slashes.get(ed)?.list.length) { runSlash(ed); return true; }
-      return autoformatFenceOnEnter(ed);
+      return autoformatFenceOnEnter(ed) || insertParagraphBeforeHeading(ed);
     },
+    ArrowRight: leaveInlineCode,
     Tab: (ed) => (slashes.get(ed)?.list.length ? (runSlash(ed), true) : false),
     Escape: slashKey((ed) => closeSlash(ed)),
   },
@@ -313,6 +382,8 @@ export const typingPlugin = {
         const st = atEscape(ed);
         if (st) enterFrom.set(ed, st.el.localName);
       }
+      // 日本語入力の変換中は、装飾の外にいることを覚えておく（確定時に外へ出す: onCompositionEnd）
+      if (/composition/i.test(e.inputType)) return;
       if (e.inputType !== 'insertText' || !e.data || e.isComposing) { if (e.inputType !== 'insertText') escapes.delete(ed); return; }
       const st = atEscape(ed);
       escapes.delete(ed);
@@ -325,6 +396,8 @@ export const typingPlugin = {
       ed.setCaretAt(st.after, data.length);
       ed.editable.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: e.data, bubbles: true }));
     };
+    // カーソルが装飾の直後から離れていたら、外へ出す対象にしない
+    const onCompositionStart = () => { if (!atEscape(ed)) escapes.delete(ed); };
     const onCompositionEnd = (e) => {
       // 日本語入力で確定した文字が装飾の中に入った場合は外へ出す
       const st = escapes.get(ed);
@@ -333,6 +406,8 @@ export const typingPlugin = {
       setTimeout(() => {
         const last = st.el.lastChild;
         if (last?.nodeType !== 3 || !last.data.endsWith(e.data)) return;
+        // すでに外に入っている場合（装飾の末尾がたまたま同じ文字のとき）は動かさない
+        if (!st.el.contains(ed.getRange()?.startContainer ?? null)) return;
         ed.transact(() => {
           last.deleteData(last.length - e.data.length, e.data.length);
           if (!st.after.isConnected) st.el.after(st.after);
@@ -363,6 +438,7 @@ export const typingPlugin = {
     };
     ed.editable.addEventListener('input', onParagraph);
     ed.editable.addEventListener('beforeinput', onBeforeInput);
+    ed.editable.addEventListener('compositionstart', onCompositionStart);
     ed.editable.addEventListener('compositionend', onCompositionEnd);
     // 日本語入力で確定した文字は、キー入力の input では変換されないので確定時に変換する
     // （装飾の外へ出す処理 onCompositionEnd の後に動くよう、setTimeout の順で並べる）
@@ -404,6 +480,7 @@ export const typingPlugin = {
     return () => {
       ed.editable.removeEventListener('beforeinput', onBeforeInput);
       ed.editable.removeEventListener('input', onParagraph);
+      ed.editable.removeEventListener('compositionstart', onCompositionStart);
       ed.editable.removeEventListener('compositionend', onCompositionEnd);
       ed.editable.removeEventListener('compositionend', onCompositionAutoformat);
       ed.editable.removeEventListener('input', onInput);
