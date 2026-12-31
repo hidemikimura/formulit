@@ -2,7 +2,7 @@
 
 このパッケージ（`@hidemikimura/formulit`）の主な変更を記録します。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、バージョンは [セマンティック バージョニング](https://semver.org/lang/ja/) に従います（1.0.0 までは、マイナーバージョンの更新で API が変わることがあります）。
 
-## [Unreleased]
+## [0.5.4] - 2026-12-31
 
 ### 追加
 
@@ -17,6 +17,10 @@
 
 - `` `文字` `` や `**文字**` を閉じた直後に日本語入力で続けると、文字が装飾の中に入っていた。
 - 段落内改行（`<br>`）のある段落の途中の行で ```` ``` ```` を入力すると、Enter では変換されず、空白では後ろの行までコードブロックに入っていた。後ろの行は次の段落に分けるようにした。
+
+### 動作確認
+
+- Chromium・Firefox・WebKit で自動テスト 117 項目と formulit-markdown の 65 項目（コードの外へ出る操作など 6 項目を追加。日本語入力は、Chromium では IME 入力を再現、Firefox・WebKit では疑似的なイベントで確認）に合格。
 
 ## [0.5.3] - 2026-11-14
 
@@ -179,6 +183,7 @@
 - Chromium・Firefox・WebKit の 3 エンジンで自動テスト 95 項目に合格。
 - macOS の Safari で ⌘ キーのショートカットと日本語入力の確定を手動で確認。
 
+[0.5.4]: https://github.com/hidemikimura/formulit/releases/tag/v0.5.4
 [0.5.3]: https://github.com/hidemikimura/formulit/releases/tag/v0.5.3
 [0.5.2]: https://github.com/hidemikimura/formulit/releases/tag/v0.5.2
 [0.5.1]: https://github.com/hidemikimura/formulit/releases/tag/v0.5.1
