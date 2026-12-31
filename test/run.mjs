@@ -887,6 +887,22 @@ await test('コードブロック：段落を変換・Enter で改行・Tab で�
   assert(await val() === '<pre><code class="language-javascript">let a = 1;\n\tb();</code></pre><p>after</p>', JSON.stringify(await val()));
 });
 
+await test('コードブロック：Shift+Enter は <br> ではなく文字の改行を入れ、``` の行でも閉じない', async () => {
+  await setVal('<pre><code>a</code></pre>');
+  await placeCaret('code', 1);
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('```');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('b');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('c');
+  // 末尾に置いた表示用の改行が残るかは、ブラウザによって違う
+  assert((await val()).replace('\n</code>', '</code>') === '<pre><code>a\n```\nb\nc</code></pre>', JSON.stringify(await val()));
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Enter');
+  await page.keyboard.type('x');
+  assert(await val() === '<pre><code>a\n```\nb\nc</code></pre><p>x</p>', JSON.stringify(await val()));
+});
+
 await test('コードブロック：複数行の Shift+Tab、言語の変更と解除', async () => {
   await setVal('<pre><code class="language-css">\ta {}\n\tb {}</code></pre>');
   await page.evaluate(() => {

@@ -93,6 +93,44 @@ function splitFollowingLines(block, node, offset) {
   block.after(next);
 }
 
+/** カーソルのある行の先頭（段落内の改行 <br> の直後か、段落の先頭）からカーソルまでの範囲と、その <br> */
+function lineBeforeCaret(block, node, offset) {
+  const line = document.createRange();
+  line.setStart(block, 0);
+  line.setEnd(node, offset);
+  const br = [...block.querySelectorAll('br')].findLast((el) => line.intersectsNode(el)) ?? null;
+  if (br) line.setStartAfter(br);
+  return { line, br };
+}
+
+/** 段落内の改行 br より前の行を、前の段落に分ける（元の段落の属性は前の段落に残す） */
+function splitPrecedingLines(block, br) {
+  const range = document.createRange();
+  range.setStart(block, 0);
+  range.setEndBefore(br);
+  const prev = block.cloneNode(false);
+  prev.append(range.extractContents());
+  br.remove();
+  if (!prev.textContent && !prev.querySelector('br,img,[contenteditable=false]')) prev.append(document.createElement('br'));
+  block.removeAttribute('id');
+  block.before(prev);
+}
+
+/**
+ * カーソルのある ``` の行をコードブロックにする（transact の中から呼ぶ）。
+ * 段落内の改行で区切られた前の行・後ろの行は、それぞれ別の段落に残す。
+ */
+function fenceLineToCodeBlock(ed, block, node, offset, lang) {
+  const { line, br } = lineBeforeCaret(block, node, offset);
+  splitFollowingLines(block, node, offset);
+  if (br) splitPrecedingLines(block, br);
+  line.setStart(block, 0);
+  line.deleteContents();
+  if (!block.textContent.trim()) block.replaceChildren(document.createElement('br'));
+  ed.setCaretAt(block, 0);
+  toCodeBlockAtSelection(ed, lang || 'plaintext');
+}
+
 /**
  * カーソルのあるブロックの要素名を変える（execCommand('formatBlock') は空の段落で余計な <p> を残すことがあるため自前で）。
  * 属性と中身はそのまま移す。
@@ -125,8 +163,8 @@ const BLOCK_RULES = [
   },
   { re: /^> $/, run: 'quote' },
   { re: /^\[( |x|X)?\] $/, run: 'todo' },
-  { re: /^```([\w+#-]*) $/, run: 'code' },
 ];
+const FENCE_WITH_SPACE = /^```([\w+#-]*) $/;
 
 // d フラグ：中身の位置（m.indices）を使い、元の文字列から取り出すため（foldIme で記号だけ置き換えて照合する）
 const INLINE_RULES = [
@@ -145,6 +183,13 @@ const foldIme = (s) => s.replace(/｀/g, '`').replace(/\u3000/g, ' ');
 function autoformatBlock(ed, node, offset) {
   const block = closestBlock(node, ed.editable);
   if (!block || !block.matches('p, div') || block.closest('li,td,th,blockquote,pre')) return false;
+  // ``` は、段落内の改行の後ろの行でも変換する（ほかの記号は段落の先頭の行だけ）
+  const { line } = lineBeforeCaret(block, node, offset);
+  const fence = foldIme(line.toString()).replace(/\u00a0/g, ' ').replace(/^\n/, '').match(FENCE_WITH_SPACE);
+  if (fence) {
+    ed.transact(() => fenceLineToCodeBlock(ed, block, node, offset, fence[1]));
+    return true;
+  }
   const pre = document.createRange();
   pre.setStart(block, 0);
   pre.setEnd(node, offset);
@@ -153,7 +198,6 @@ function autoformatBlock(ed, node, offset) {
     const m = before.match(rule.re);
     if (!m) continue;
     ed.transact(() => {
-      if (rule.run === 'code') splitFollowingLines(block, node, offset);
       pre.deleteContents();
       if (!block.textContent && !block.querySelector('br')) block.append(document.createElement('br'));
       ed.setCaretAt(block, 0);
@@ -161,7 +205,6 @@ function autoformatBlock(ed, node, offset) {
     });
     if (rule.run === 'quote') toggleQuote(ed);
     if (rule.run === 'todo') toggleTodo(ed, { checked: /x/i.test(m[1] ?? '') });
-    if (rule.run === 'code') toCodeBlock(ed, m[1] || 'plaintext');
     return true;
   }
   return false;
@@ -208,7 +251,7 @@ function autoformatInline(ed, node, offset) {
 }
 
 /**
- * 行が ``` / ```言語名 だけのときの Enter：改行せずコードブロックにする（GitHub・Typora と同じ）。
+ * 行（段落内の改行で区切られた行も）が ``` / ```言語名 だけのときの Enter：改行せずコードブロックにする（GitHub・Typora と同じ）。
  * カーソルが行末にある場合だけ。変換したら true。
  */
 function autoformatFenceOnEnter(ed) {
@@ -217,9 +260,7 @@ function autoformatFenceOnEnter(ed) {
   if (!r?.collapsed) return false;
   const block = closestBlock(r.startContainer, ed.editable);
   if (!block?.matches('p, div') || block.closest('li,td,th,blockquote,pre')) return false;
-  const before = document.createRange();
-  before.setStart(block, 0);
-  before.setEnd(r.startContainer, r.startOffset);
+  const { line } = lineBeforeCaret(block, r.startContainer, r.startOffset);
   const after = document.createRange();
   after.setStart(r.startContainer, r.startOffset);
   after.setEnd(block, block.childNodes.length);
@@ -227,15 +268,11 @@ function autoformatFenceOnEnter(ed) {
   const following = after.cloneContents();
   const next = [...following.childNodes].find((n) => n.nodeType !== 3 || n.data);
   if (next?.nodeName !== 'BR' && following.textContent.replace(/[\s\u00a0]/g, '')) return false;
-  const m = foldIme(before.toString()).replace(/\u00a0/g, ' ').trim().match(/^```([\w+#-]*)$/);
+  const m = foldIme(line.toString()).replace(/\u00a0/g, ' ').trim().match(/^```([\w+#-]*)$/);
   if (!m) return false;
   // ``` を消してコードブロックにするまでを 1 つの履歴にする（1 回の「元に戻す」で ``` の行に戻る）
-  ed.transact(() => {
-    splitFollowingLines(block, r.startContainer, r.startOffset);
-    block.replaceChildren(document.createElement('br'));
-    ed.setCaretAt(block, 0);
-    toCodeBlockAtSelection(ed, m[1] || 'plaintext');
-  });
+  const { startContainer, startOffset } = r;
+  ed.transact(() => fenceLineToCodeBlock(ed, block, startContainer, startOffset, m[1]));
   return true;
 }
 

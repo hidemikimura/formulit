@@ -4,6 +4,7 @@ import { icons } from '../icons.js';
 /**
  * コードブロック：<pre><code class="language-xxx">…</code></pre>
  *  - Enter は改行（ブロックを分けない）。末尾で Enter を 3 回押すか、最後の行に ``` と書いて Enter でブロックを抜ける
+ *  - Shift+Enter も改行。ただしブロックは閉じない（最後の行の ``` を文字として残して次の行へ進める）
  *  - Tab / Shift+Tab でインデント・インデント解除（複数行にも対応）
  *  - 貼り付けはプレーンテキストとして挿入
  */
@@ -28,12 +29,15 @@ function languageOf(pre) {
   return m ? m[1] : '';
 }
 
-/** ブロックのテキスト（<br> は改行として） */
-function blockText(el) {
-  const c = el.cloneNode(true);
+/** 要素や DocumentFragment の文字（<br> は改行として） */
+function textWithBreaks(node) {
+  const c = node.cloneNode(true);
   c.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
-  return c.textContent.replace(/\n$/, '');
+  return c.textContent;
 }
+
+/** ブロックのテキスト（<br> は改行として。末尾の改行は 1 つ除く） */
+const blockText = (el) => textWithBreaks(el).replace(/\n$/, '');
 
 function setLanguage(code, lang) {
   [...code.classList].filter((c) => c.startsWith('language-')).forEach((c) => code.classList.remove(c));
@@ -83,7 +87,7 @@ function fromCodeBlock(ed) {
   const pre = preAt(ed);
   if (!pre) return;
   ed.transact(() => {
-    const lines = codeOf(pre).textContent.replace(/\n$/, '').split('\n');
+    const lines = blockText(codeOf(pre)).split('\n');
     const ps = lines.map((line) => {
       const p = document.createElement('p');
       if (line) p.textContent = line; else p.append(document.createElement('br'));
@@ -94,14 +98,14 @@ function fromCodeBlock(ed) {
   });
 }
 
-/* ---------- テキスト位置での編集（中身がテキストだけのコードブロック用） ---------- */
+/* ---------- テキスト位置での編集（中身がテキストと <br> だけのコードブロック用） ---------- */
 
 function offsets(code, range) {
   const pre = document.createRange();
   pre.selectNodeContents(code);
   pre.setEnd(range.startContainer, range.startOffset);
-  const start = pre.toString().length;
-  return [start, start + range.toString().length];
+  const start = textWithBreaks(pre.cloneContents()).length;
+  return [start, start + textWithBreaks(range.cloneContents()).length];
 }
 
 function setTextAndSelect(ed, code, text, start, end = start) {
@@ -113,7 +117,8 @@ function setTextAndSelect(ed, code, text, start, end = start) {
   ed.selectRange(r);
 }
 
-const textOnly = (code) => code.childElementCount === 0;
+/** 中身がテキストと <br>（空のときに入れたものや、貼り付け・読み込んだ HTML のもの）だけか */
+const textOnly = (code) => [...code.children].every((el) => el.localName === 'br');
 
 /** 最後の行が ``` だけ（日本語入力の ｀｀｀ も可） */
 const CLOSING_FENCE = /(?:^|\n)[`｀]{3}[ \t\u3000]*$/;
@@ -128,7 +133,8 @@ function exitCodeBlock(ed, pre, code, text) {
   ed.setCaretAt(p, 0);
 }
 
-function onEnter(ed) {
+/** カーソル位置に文字の改行を入れる。canExit なら、末尾の空行 2 つ・最後の行の ``` でブロックを抜ける */
+function insertNewline(ed, canExit) {
   const pre = preAt(ed);
   if (!pre) return false;
   const code = codeOf(pre);
@@ -142,26 +148,29 @@ function onEnter(ed) {
       return;
     }
     const [s, e] = offsets(code, range);
-    let text = code.textContent;
+    const text = textWithBreaks(code);
     const before = text.slice(0, s);
     const after = text.slice(e);
+    const atEnd = after === '' || after === '\n';
     // 末尾で空行が 2 つ続いた状態で Enter → ブロックを抜ける
-    if (before.endsWith('\n\n') && (after === '' || after === '\n')) {
+    if (canExit && atEnd && before.endsWith('\n\n')) {
       exitCodeBlock(ed, pre, code, before.slice(0, -2));
       return;
     }
     // 最後の行が ``` だけで Enter → ``` を消してブロックを閉じる
-    if (ed.autoformat !== false && CLOSING_FENCE.test(before) && (after === '' || after === '\n')) {
+    if (canExit && atEnd && ed.autoformat !== false && CLOSING_FENCE.test(before)) {
       exitCodeBlock(ed, pre, code, before.replace(CLOSING_FENCE, ''));
       return;
     }
-    text = `${before}\n${after}`;
     // 末尾の空行を表示させるため、最後が改行で終わるときはもう 1 つ入れておく（表示上は現れない）
-    if (after === '') text += '\n';
-    setTextAndSelect(ed, code, text, s + 1);
+    setTextAndSelect(ed, code, `${before}\n${after || '\n'}`, s + 1);
   });
   return true;
 }
+
+const onEnter = (ed) => insertNewline(ed, true);
+/** ブラウザに任せると <br> が入る（ブロックが分かれることもある）ので、文字の改行を入れる */
+const onShiftEnter = (ed) => insertNewline(ed, false);
 
 function onTab(ed, e) {
   const pre = preAt(ed);
@@ -174,7 +183,7 @@ function onTab(ed, e) {
       return;
     }
     const [s, e2] = offsets(code, range);
-    const text = code.textContent;
+    const text = textWithBreaks(code);
     const lineStart = text.lastIndexOf('\n', s - 1) + 1;
     if (!e.shiftKey && s === e2) {
       setTextAndSelect(ed, code, text.slice(0, s) + INDENT + text.slice(s), s + INDENT.length);
@@ -218,6 +227,7 @@ export const codeBlockPlugin = {
   },
   keymap: {
     Enter: onEnter,
+    'Shift-Enter': onShiftEnter,
     Tab: onTab,
     'Shift-Tab': onTab,
   },

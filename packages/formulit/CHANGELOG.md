@@ -2,6 +2,20 @@
 
 このパッケージ（`@hidemikimura/formulit`）の主な変更を記録します。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、バージョンは [セマンティック バージョニング](https://semver.org/lang/ja/) に従います（1.0.0 までは、マイナーバージョンの更新で API が変わることがあります）。
 
+## [0.5.5] - 2026-12-31
+
+### 修正
+
+- コードブロックの中で **Shift+Enter** を押すと `<br>` が入り（Safari のエンジンの自動テストではブロックが分かれ）、続きの行がつながって保存されたり、そのあと ```` ``` ```` + Enter や末尾での Enter 3 回でブロックを出られなくなったりしていた。文字の改行を入れるようにした。Shift+Enter ではブロックを閉じないので、最後の行の ```` ``` ```` を文字として残したまま次の行へ進める。1 回の「元に戻す」で押す前に戻る。コードブロックの外の Shift+Enter（段落内改行）は変わらない。
+- `<br>` の混ざったコードブロック（読み込んだ HTML など）で、Enter で行がつながる、ブロックを閉じられない、Shift+Tab が効かない、「コードブロックを解除」で行がつながる問題を修正。
+- 空のコードブロックで Enter を 3 回押しても、ブロックを抜けられなかった。
+- 段落内改行（`<br>`）の 2 行目以降の行で ```` ``` ```` / ```` ```言語名 ```` を入力しても（例:「aaa」Shift+Enter「```` ``` ````」Enter）、コードブロックに変換されなかった。前の行と後ろの行は、それぞれ別の段落に残す。0.5.4 の変更履歴には「途中の行で」変換すると書いたが、0.5.4 で変換されるのは段落の先頭の行だけだった。
+- ```` ``` ```` + 空白でコードブロックにしたときも、1 回の「元に戻す」で ```` ``` ```` の行に戻る。
+
+### 動作確認
+
+- Chromium・Firefox・WebKit で自動テスト 118 項目（1 項目を追加）と formulit-markdown の 76 項目（11 項目を追加）に合格。
+
 ## [0.5.4] - 2026-12-31
 
 ### 追加
@@ -183,6 +197,7 @@
 - Chromium・Firefox・WebKit の 3 エンジンで自動テスト 95 項目に合格。
 - macOS の Safari で ⌘ キーのショートカットと日本語入力の確定を手動で確認。
 
+[0.5.5]: https://github.com/hidemikimura/formulit/releases/tag/v0.5.5
 [0.5.4]: https://github.com/hidemikimura/formulit/releases/tag/v0.5.4
 [0.5.3]: https://github.com/hidemikimura/formulit/releases/tag/v0.5.3
 [0.5.2]: https://github.com/hidemikimura/formulit/releases/tag/v0.5.2

@@ -515,6 +515,100 @@ await test('コードブロックの途中の行の ``` では閉じない', asy
   eq(await page.evaluate(() => ed.editable.querySelector('code').textContent.trimEnd()), 'a\n```\n\nb');
 });
 
+/** 空の入力欄にして、文字とキー（{ key }）を順に打つ */
+const typeFromEmpty = async (...steps) => {
+  await setVal('');
+  await page.evaluate(() => ed.focusEditor());
+  await typeSteps(...steps);
+};
+const typeSteps = async (...steps) => {
+  for (const s of steps) await (s.key ? page.keyboard.press(s.key) : page.keyboard.type(s));
+};
+const ENTER = { key: 'Enter' };
+const SHIFT_ENTER = { key: 'Shift+Enter' };
+const codeHasBr = () => page.evaluate(() => !!ed.editable.querySelector('pre br'));
+
+await test('コードブロックの Shift+Enter は文字の改行になり、``` の行でも閉じず、続きの行がつながらない', async () => {
+  await typeFromEmpty('```', ENTER, 'a', ENTER, '```', SHIFT_ENTER, 'b', ENTER, 'c', ENTER, 'd');
+  eq(await val(), '````plaintext\na\n```\nb\nc\nd\n````');
+  eq(await codeHasBr(), false, '<br> を入れない');
+});
+
+await test('コードブロックで Shift+Enter のあとも、末尾で Enter を 3 回・``` + Enter で抜けられる', async () => {
+  await typeFromEmpty('```', ENTER, '```', SHIFT_ENTER, 'b', ENTER, ENTER, ENTER, 'x', ENTER, '```', ENTER, 'y');
+  eq(await val(), '````plaintext\n```\nb\n````\n\nx\n\n```plaintext\ny\n```', 'Enter を 3 回');
+  await typeFromEmpty('```', ENTER, '```', SHIFT_ENTER, 'b', ENTER, '```', ENTER, 'x');
+  eq(await val(), '````plaintext\n```\nb\n````\n\nx', '``` + Enter');
+});
+
+await test('空のコードブロックでも、Enter を 3 回押すと抜けられる', async () => {
+  await typeFromEmpty('```', ENTER, ENTER, ENTER, ENTER, 'x');
+  eq(await val(), '```plaintext\n```\n\nx');
+});
+
+await test('コードブロックの Shift+Enter：何回押しても抜けず、行の途中・範囲選択でも改行になる', async () => {
+  await typeFromEmpty('```', ENTER, 'a', SHIFT_ENTER, SHIFT_ENTER, SHIFT_ENTER, SHIFT_ENTER, 'b');
+  eq(await val(), '```plaintext\na\n\n\n\nb\n```', '4 回');
+  await setVal('```\nabcd\n```\n');
+  await selectChars('code', 1, 3);
+  await typeSteps(SHIFT_ENTER, 'X');
+  eq(await val(), '```\na\nXd\n```\n', '範囲選択');
+});
+
+await test('コードブロックの Shift+Enter は、1 回の「元に戻す」で押す前に戻る', async () => {
+  await typeFromEmpty('```', ENTER, 'a', ENTER, '```', SHIFT_ENTER);
+  await page.keyboard.press('ControlOrMeta+z');
+  eq(await val(), '````plaintext\na\n```\n````');
+  await typeSteps('Z');
+  eq(await val(), '````plaintext\na\n```Z\n````', 'カーソルの位置');
+});
+
+await test('コードブロックの外の Shift+Enter は、これまでどおり段落内改行になる', async () => {
+  await page.evaluate(() => {
+    window.shiftEnterTaken = null;
+    ed.editable.addEventListener('keydown', (e) => { if (e.key === 'Enter') window.shiftEnterTaken = e.defaultPrevented; });
+  });
+  await typeFromEmpty('a', SHIFT_ENTER, 'b');
+  eq(await page.evaluate(() => window.shiftEnterTaken), false, 'ブラウザに任せる');
+  // Playwright の WebKit は Shift+Enter を段落の分割（insertNewline:）として送るので、結果は比べない
+  if (browserName !== 'webkit') eq(await val(), 'a\\\nb');
+});
+
+await test('<br> の混ざったコードブロックでも、改行・閉じる・インデント・解除ができる', async () => {
+  /** code の中身を html にして、末尾（子の最後）か、指定した子の直前にカーソルを置く */
+  const setCode = async (html, at) => {
+    await setVal('```\nq\n```\n');
+    await page.evaluate(([h, i]) => {
+      const code = ed.editable.querySelector('code');
+      code.innerHTML = h;
+      ed.focusEditor();
+      ed.setCaretAt(code, i ?? code.childNodes.length);
+    }, [html, at]);
+  };
+  await setCode('a<br>b');
+  await typeSteps(ENTER, 'c', ENTER, 'd');
+  eq(await val(), '```\na\nb\nc\nd\n```\n', 'Enter');
+  await setCode('a<br>b<br>c', 3);
+  await typeSteps(ENTER, 'X');
+  eq(await val(), '```\na\nb\nX\nc\n```\n', '途中で Enter');
+  await setCode('a<br>b');
+  await typeSteps(SHIFT_ENTER, 'c');
+  eq(await val(), '```\na\nb\nc\n```\n', 'Shift+Enter');
+  await setCode('a<br>b');
+  await typeSteps(ENTER, ENTER, ENTER, 'x');
+  eq(await val(), '```\na\nb\n```\n\nx\n', 'Enter を 3 回');
+  await setCode('a<br>```');
+  await typeSteps(ENTER, 'x');
+  eq(await val(), '```\na\n```\n\nx\n', '``` + Enter');
+  await setCode('a<br>b');
+  await typeSteps({ key: 'Tab' }, { key: 'Shift+Tab' });
+  eq(await val(), '```\na\nb\t\n```\n', 'Tab・Shift+Tab');
+  await setCode('a<br>b');
+  await click('codeBlock');
+  await page.click('formulit-markdown >> .panel button[data-lang=""]');
+  eq(await val(), 'a\n\nb\n', '解除');
+});
+
 await test('見出しの先頭で Enter を押すと、上に書式のない空の段落ができる', async () => {
   await setVal('1\n\n## 4\n');
   await caret('h2', 0);
@@ -545,6 +639,71 @@ await test('段落内改行の途中の行でも ``` でコードブロックに
     await page.keyboard.type('c');
     eq(await val(), '1\\\n2\n\n```plaintext\nc\n```\n\n3\n');
   }
+});
+
+/** md の中の文字 X を text に置き換え、続けてキーなどを打つ（選択して打つと、Firefox は直前の <br> も消すため 1 文字目は直接入れる） */
+const typeAtX = async (md, text, ...rest) => {
+  await setVal(md);
+  await page.evaluate((c) => {
+    const w = document.createTreeWalker(ed.editable, NodeFilter.SHOW_TEXT);
+    let t; while ((t = w.nextNode()) && !t.data.includes('X'));
+    const at = t.data.indexOf('X');
+    t.replaceData(at, 1, c);
+    ed.focusEditor();
+    ed.setCaretAt(t, at + 1);
+  }, text[0]);
+  await typeSteps(...(text.length > 1 ? [text.slice(1)] : []), ...rest);
+};
+
+await test('段落内改行の 2 行目以降の ``` でもコードブロックになり、前の行は段落に残る', async () => {
+  for (const key of ['Enter', ' ']) {
+    await typeAtX('aaa\\\nX\n', '```js', { key }, 'c');
+    eq(await val(), 'aaa\n\n```js\nc\n```\n', `最後の行 ${key}`);
+    await typeAtX('1\\\n2\\\nX\\\n4\\\n5\n', '```', { key }, 'c');
+    eq(await val(), '1\\\n2\n\n```plaintext\nc\n```\n\n4\\\n5\n', `途中の行 ${key}`);
+    await typeAtX('**a\\\nX**\n', '```', { key }, 'c');
+    eq(await val(), '**a**\n\n```plaintext\nc\n```\n', `太字の中 ${key}`);
+  }
+  // Playwright の WebKit は Shift+Enter を段落の分割として送るので、ほかのブラウザだけ
+  if (browserName !== 'webkit') {
+    await typeFromEmpty('aaa', SHIFT_ENTER, '```', ENTER, 'c');
+    eq(await val(), 'aaa\n\n```plaintext\nc\n```', 'Shift+Enter から');
+  }
+});
+
+await test('``` の前の行が空行でも、余計な改行を残さずコードブロックになる', async () => {
+  for (const [html, before] of [['aaa<br><br>``', 'aaa\n\n'], ['<br>``', '']]) {
+    await setVal('q\n');
+    await page.evaluate((h) => {
+      const p = ed.editable.querySelector('p');
+      p.innerHTML = h;
+      ed.focusEditor();
+      ed.setCaretAt(p.lastChild, 2);
+    }, html);
+    await typeSteps('`', ENTER, 'c');
+    eq((await val()).trimStart(), `${before}\`\`\`plaintext\nc\n\`\`\`\n`, html);
+  }
+});
+
+await test('2 行目以降の ``` の変換は、1 回の「元に戻す」で ``` の行に戻る', async () => {
+  for (const [key, line] of [['Enter', '```'], [' ', '``` ']]) {
+    await typeAtX('aaa\\\nX\\\nbbb\n', '```', { key });
+    await page.keyboard.press('ControlOrMeta+z');
+    eq(await page.evaluate(() => {
+      const p = ed.editable.querySelector('p').cloneNode(true);
+      p.querySelectorAll('br').forEach((b) => b.replaceWith('|'));
+      return [ed.editable.children.length, p.textContent.replace(/\n/g, '').replace(/\u00a0/g, ' ')].join();
+    }), `1,aaa|${line}|bbb`, key);
+  }
+});
+
+await test('2 行目以降でも、``` の前後に文字がある行や、# ・- などは変換しない', async () => {
+  for (const [text, key] of [['x```', 'Enter'], ['#', ' '], ['-', ' '], ['>', ' ']]) {
+    await typeAtX('aaa\\\nX\n', text, { key }, 'c');
+    eq(await page.evaluate(() => ed.editable.querySelectorAll('pre,h1,ul,blockquote').length), 0, text);
+  }
+  await typeAtX('aaa\\\nXzzz\n', '```', ENTER);
+  eq(await page.evaluate(() => ed.editable.querySelectorAll('pre').length), 0, '後ろに文字');
 });
 
 console.log('リストの入れ子');
